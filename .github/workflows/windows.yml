@@ -1,0 +1,72 @@
+name: Windows installer
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 350
+    env:
+      TRIPLET: x64-windows-static-md
+      ENV_NAME: mumble_env.x64-windows-static-md.2025-07-29.9578b83ca8
+      ENV_DIR: C:\mumble_env
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get Mumble source and apply the patch
+        run: |
+          git clone --recursive --branch v1.5.939 https://github.com/mumble-voip/mumble.git mumble
+          git -C mumble apply --ignore-whitespace ../mumble-media.patch
+          Get-Content windows/media-plugins.cmake | Add-Content mumble/src/mumble/CMakeLists.txt
+
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: C:\mumble_env
+          key: ${{ env.ENV_NAME }}-multimedia
+
+      - name: Download Mumble's prebuilt dependencies and add Qt Multimedia
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          curl.exe -fL -o env.7z "https://github.com/mumble-voip/vcpkg/releases/download/2025-07_qt5/$env:ENV_NAME.7z"
+          7z x env.7z -oC:\env_tmp | Out-Null
+          $root = (Get-ChildItem C:\env_tmp -Recurse -Depth 2 -Filter .vcpkg-root | Select-Object -First 1).DirectoryName
+          if (-not $root) { throw "vcpkg folder not found in the archive" }
+          Move-Item $root $env:ENV_DIR
+          if (-not (Test-Path "$env:ENV_DIR\vcpkg.exe")) { & "$env:ENV_DIR\bootstrap-vcpkg.bat" -disableMetrics }
+          & "$env:ENV_DIR\vcpkg.exe" install "qt5-multimedia:$env:TRIPLET" --clean-after-build
+          if ($LASTEXITCODE) { throw "Qt Multimedia failed to build" }
+
+      - uses: actions/cache/save@v4
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: C:\mumble_env
+          key: ${{ env.ENV_NAME }}-multimedia
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build
+        env:
+          CL: /utf-8
+        run: |
+          cmake -S mumble -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:ENV_DIR\scripts\buildsystems\vcpkg.cmake" `
+            "-DVCPKG_TARGET_TRIPLET=$env:TRIPLET" "-DCMAKE_INSTALL_PREFIX=$PWD\stage" `
+            -Dstatic=ON -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF `
+            -Dasio=OFF -Dg15=OFF -Dwarnings-as-errors=OFF
+          if ($LASTEXITCODE) { throw "configure failed" }
+          cmake --build build
+          if ($LASTEXITCODE) { throw "build failed" }
+          cmake --install build
+
+      - name: Make the installer
+        run: |
+          $exe = Get-ChildItem stage -Recurse -Filter mumble.exe | Select-Object -First 1
+          if (-not $exe) { throw "mumble.exe not found" }
+          $relative = $exe.FullName.Substring((Resolve-Path stage).Path.Length + 1)
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DExe=$relative" windows\installer.iss
+          if ($LASTEXITCODE) { throw "installer failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mumble-media-windows
+          path: out/*.exe

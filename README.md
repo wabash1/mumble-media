@@ -11,6 +11,12 @@ The server is not changed, and people on the normal client just see links.
 - Oversized attached images shrink to fit the window.
 - Black bars are trimmed from vertical YouTube videos where nothing is ever drawn in them.
 
+## Packages
+- **Ubuntu 24.04 (64-bit):** download the `.deb` from the Releases page, then `sudo apt install ./mumble-media_*.deb`.
+- **Arch / CachyOS:** `git clone https://github.com/YOUR_USERNAME/mumble-media.git && cd mumble-media/arch && makepkg -si`
+
+Start either one with `mumble-media` or the "Mumble Media" menu entry.
+
 ## Install (Linux)
 For Arch-based (including CachyOS) and Debian/Ubuntu-based systems:
 
@@ -40,8 +46,6 @@ Delete `~/mumble-media-build` and the `mumble-media` folder. Installed packages 
 Loading media contacts the site hosting it, which can see your IP address.
 **Linked GIFs and X post cards load without a click.** Cards contact api.fxtwitter.com and X image servers.
 
-## Windows
-Not supported yet.
 
 ## Troubleshooting
 | Problem | Try |
@@ -53,3 +57,10 @@ Not supported yet.
 
 ## License
 Mumble is BSD-licensed; see `LICENSE`. This project is not affiliated with the Mumble developers.
+
+## Windows (experimental)
+Run the "Windows installer" workflow under the repository's Actions tab. YouTube and similar links also need:
+
+```
+winget install yt-dlp.yt-dlp DenoLand.Deno Gyan.FFmpeg
+```

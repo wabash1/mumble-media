@@ -29,3 +29,5 @@ Read the diff before committing, so unrelated local changes don't get shipped. T
 ## Before announcing
 Run the README install command on a clean machine or new user account, then try an MP4, an HEVC file,
 a GIF, a YouTube Short and a Discord link.
+
+The Arch recipe keeps its own copy of the patch: after changing it, run `cp mumble-media.patch arch/` and raise `pkgrel` in `arch/PKGBUILD`.

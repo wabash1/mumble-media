@@ -1,0 +1,47 @@
+# Installs to /opt/mumble-media, alongside the official mumble package.
+pkgname=mumble-media
+pkgver=1.5.939
+pkgrel=1
+pkgdesc="Mumble client with inline media"
+arch=('x86_64')
+url="https://github.com/mumble-voip/mumble"
+license=('BSD-3-Clause')
+depends=(qt5-base qt5-svg qt5-multimedia qt5-wayland qt5-imageformats gst-plugins-base gst-plugins-good
+  gst-plugins-bad gst-plugins-ugly gst-libav openssl protobuf libcap libxi libxext alsa-lib libsndfile opus
+  speech-dispatcher avahi poco yt-dlp yt-dlp-ejs deno ffmpeg)
+makedepends=(git cmake python qt5-tools boost)
+options=('!lto' '!debug')
+source=("mumble::git+https://github.com/mumble-voip/mumble.git#tag=v$pkgver" mumble-media.patch)
+sha256sums=('SKIP' 'SKIP')
+
+prepare() {
+  cd mumble
+  git submodule update --init --recursive
+  git apply "$srcdir/mumble-media.patch"
+}
+
+build() {
+  cmake -S mumble -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/mumble-media \
+    -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF -Dwarnings-as-errors=OFF \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 mumble/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm755 /dev/stdin "$pkgdir/usr/bin/mumble-media" <<'SH'
+#!/bin/sh
+exec /opt/mumble-media/bin/mumble "$@"
+SH
+  # some install layouts put the binary at the top of the prefix
+  [ -x "$pkgdir/opt/mumble-media/bin/mumble" ] || sed -i 's#/bin/mumble #/mumble #' "$pkgdir/usr/bin/mumble-media"
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/mumble-media.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Mumble Media
+Exec=mumble-media %u
+Icon=mumble
+Categories=Network;AudioVideo;Chat;
+DESKTOP
+}
