@@ -7,8 +7,9 @@ jobs:
     timeout-minutes: 350
     env:
       TRIPLET: x64-windows-static-md
-      ENV_NAME: mumble_env.x64-windows-static-md.2025-07-29.9578b83ca8
-      ENV_DIR: C:\mumble_env
+      VCPKG_COMMIT: 9578b83ca8
+      VCPKG_ROOT: C:\vcpkg_mumble
+      VCPKG_BINARY_SOURCES: clear;files,C:\vcpkg_cache,readwrite
     steps:
       - uses: actions/checkout@v4
 
@@ -18,29 +19,32 @@ jobs:
           git -C mumble apply --ignore-whitespace ../mumble-media.patch
           Get-Content windows/media-plugins.cmake | Add-Content mumble/src/mumble/CMakeLists.txt
 
+      # Finished libraries are cached, so a rerun continues where a failed run stopped.
       - uses: actions/cache/restore@v4
-        id: deps
         with:
-          path: C:\mumble_env
-          key: ${{ env.ENV_NAME }}-multimedia
+          path: C:\vcpkg_cache
+          key: vcpkg-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: vcpkg-
 
-      - name: Download Mumble's prebuilt dependencies and add Qt Multimedia
-        if: steps.deps.outputs.cache-hit != 'true'
+      - name: Build dependencies (slow the first time)
         run: |
-          curl.exe -fL -o env.7z "https://github.com/mumble-voip/vcpkg/releases/download/2025-07_qt5/$env:ENV_NAME.7z"
-          7z x env.7z -oC:\env_tmp | Out-Null
-          $root = (Get-ChildItem C:\env_tmp -Recurse -Depth 2 -Filter .vcpkg-root | Select-Object -First 1).DirectoryName
-          if (-not $root) { throw "vcpkg folder not found in the archive" }
-          Move-Item $root $env:ENV_DIR
-          if (-not (Test-Path "$env:ENV_DIR\vcpkg.exe")) { & "$env:ENV_DIR\bootstrap-vcpkg.bat" -disableMetrics }
-          & "$env:ENV_DIR\vcpkg.exe" install "qt5-multimedia:$env:TRIPLET" --clean-after-build
-          if ($LASTEXITCODE) { throw "Qt Multimedia failed to build" }
+          New-Item -ItemType Directory -Force C:\vcpkg_cache | Out-Null
+          git clone https://github.com/mumble-voip/vcpkg.git $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT checkout -q $env:VCPKG_COMMIT
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          # Mumble's own list, minus server-only libraries, plus what the client and players need
+          $deps = @(Get-Content "$env:VCPKG_ROOT\mumble_dependencies.txt" |
+            Where-Object { $_.Trim() -and $_ -notmatch 'zeroc|mysql|postgres|sqlite|soci|libpq|libmariadb' })
+          $deps += "mdnsresponder", "icu", "qt5-multimedia"
+          & "$env:VCPKG_ROOT\vcpkg.exe" install @deps --triplet $env:TRIPLET --host-triplet $env:TRIPLET `
+            "--overlay-triplets=$env:VCPKG_ROOT\mumble_triplets" --clean-after-build --recurse
+          if ($LASTEXITCODE) { throw "dependency build failed" }
 
       - uses: actions/cache/save@v4
-        if: steps.deps.outputs.cache-hit != 'true'
+        if: always()
         with:
-          path: C:\mumble_env
-          key: ${{ env.ENV_NAME }}-multimedia
+          path: C:\vcpkg_cache
+          key: vcpkg-${{ github.run_id }}-${{ github.run_attempt }}
 
       - uses: ilammy/msvc-dev-cmd@v1
 
@@ -49,7 +53,7 @@ jobs:
           CL: /utf-8
         run: |
           cmake -S mumble -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-            "-DCMAKE_TOOLCHAIN_FILE=$env:ENV_DIR\scripts\buildsystems\vcpkg.cmake" `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
             "-DVCPKG_TARGET_TRIPLET=$env:TRIPLET" "-DCMAKE_INSTALL_PREFIX=$PWD\stage" `
             -Dstatic=ON -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF `
             -Dasio=OFF -Dg15=OFF -Dwarnings-as-errors=OFF
