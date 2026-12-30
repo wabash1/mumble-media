@@ -18,6 +18,9 @@ jobs:
           git clone --recursive --branch v1.5.939 https://github.com/mumble-voip/mumble.git mumble
           git -C mumble apply --ignore-whitespace ../mumble-media.patch
           Get-Content windows/media-plugins.cmake | Add-Content mumble/src/mumble/CMakeLists.txt
+          # Upstream file uses QDebug without including it
+          $file = "mumble/src/mumble/GlobalShortcut_win.cpp"
+          Set-Content $file (@('#include <QtCore/QDebug>') + (Get-Content $file))
 
       # Finished libraries are cached, so a rerun continues where a failed run stopped.
       - uses: actions/cache/restore@v4
@@ -58,7 +61,7 @@ jobs:
             -Dstatic=ON -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF `
             -Dasio=OFF -Dg15=OFF -Dwarnings-as-errors=OFF
           if ($LASTEXITCODE) { throw "configure failed" }
-          cmake --build build
+          cmake --build build -- -k 0
           if ($LASTEXITCODE) { throw "build failed" }
           cmake --install build
 
