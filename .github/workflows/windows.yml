@@ -8,7 +8,7 @@ jobs:
     env:
       TRIPLET: x64-windows-static-md
       VCPKG_COMMIT: 9578b83ca8
-      VCPKG_ROOT: C:\vcpkg_mumble
+      MUMBLE_VCPKG: C:\vcpkg_mumble
       VCPKG_BINARY_SOURCES: clear;files,C:\vcpkg_cache,readwrite
     steps:
       - uses: actions/checkout@v4
@@ -29,15 +29,15 @@ jobs:
       - name: Build dependencies (slow the first time)
         run: |
           New-Item -ItemType Directory -Force C:\vcpkg_cache | Out-Null
-          git clone https://github.com/mumble-voip/vcpkg.git $env:VCPKG_ROOT
-          git -C $env:VCPKG_ROOT checkout -q $env:VCPKG_COMMIT
-          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          git clone https://github.com/mumble-voip/vcpkg.git $env:MUMBLE_VCPKG
+          git -C $env:MUMBLE_VCPKG checkout -q $env:VCPKG_COMMIT
+          & "$env:MUMBLE_VCPKG\bootstrap-vcpkg.bat" -disableMetrics
           # Mumble's own list, minus server-only libraries, plus what the client and players need
-          $deps = @(Get-Content "$env:VCPKG_ROOT\mumble_dependencies.txt" |
+          $deps = @(Get-Content "$env:MUMBLE_VCPKG\mumble_dependencies.txt" |
             Where-Object { $_.Trim() -and $_ -notmatch 'zeroc|mysql|postgres|sqlite|soci|libpq|libmariadb' })
           $deps += "mdnsresponder", "icu", "qt5-multimedia"
-          & "$env:VCPKG_ROOT\vcpkg.exe" install @deps --triplet $env:TRIPLET --host-triplet $env:TRIPLET `
-            "--overlay-triplets=$env:VCPKG_ROOT\mumble_triplets" --clean-after-build --recurse
+          & "$env:MUMBLE_VCPKG\vcpkg.exe" install @deps --triplet $env:TRIPLET --host-triplet $env:TRIPLET `
+            "--overlay-triplets=$env:MUMBLE_VCPKG\mumble_triplets" --clean-after-build --recurse
           if ($LASTEXITCODE) { throw "dependency build failed" }
 
       - uses: actions/cache/save@v4
@@ -53,8 +53,8 @@ jobs:
           CL: /utf-8
         run: |
           cmake -S mumble -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
-            "-DVCPKG_TARGET_TRIPLET=$env:TRIPLET" "-DCMAKE_INSTALL_PREFIX=$PWD\stage" `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:MUMBLE_VCPKG\scripts\buildsystems\vcpkg.cmake" `
+            "-DVCPKG_TARGET_TRIPLET=$env:TRIPLET" "-DVCPKG_HOST_TRIPLET=$env:TRIPLET" "-DCMAKE_INSTALL_PREFIX=$PWD\stage" `
             -Dstatic=ON -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF `
             -Dasio=OFF -Dg15=OFF -Dwarnings-as-errors=OFF
           if ($LASTEXITCODE) { throw "configure failed" }
