@@ -73,15 +73,19 @@ index f03b529..85ec0cf 100644
  	qtvUsers->setModel(pmModel);
 diff --git a/src/mumble/VideoPlayer.h b/src/mumble/VideoPlayer.h
 new file mode 100644
-index 0000000..0b4c27e
+index 0000000..099de3d
 --- /dev/null
 +++ b/src/mumble/VideoPlayer.h
-@@ -0,0 +1,838 @@
+@@ -0,0 +1,898 @@
 +// Inline, click-to-load players for direct video, audio, GIF and image links under direct video links in the chat log.
 +#ifndef MUMBLE_MUMBLE_VIDEOPLAYER_H_
 +#define MUMBLE_MUMBLE_VIDEOPLAYER_H_
 +
 +#include <QtCore/QBuffer>
++#include <QtCore/QCoreApplication>
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QProcessEnvironment>
 +#include <QtCore/QHash>
 +#include <QtCore/QJsonArray>
 +#include <QtCore/QJsonDocument>
@@ -142,8 +146,10 @@ index 0000000..0b4c27e
 +	if (in("gif png jpg jpeg webp bmp")) {
 +		return MediaKind::Image;
 +	}
-+	// Any domain using X's address layout, so new mirrors work. Only the post number is ever used.
-+	if (QRegularExpression(QLatin1String("^/(\\w{1,15}|i/web)/status/\\d{5,20}(/|$)")).match(url.path()).hasMatch()) {
++	const QString postHost = originalPost(url).host().toLower();
++	if ((postHost == QLatin1String("x.com") || postHost.endsWith(QLatin1String(".x.com"))
++		 || postHost == QLatin1String("twitter.com") || postHost.endsWith(QLatin1String(".twitter.com")))
++		&& QRegularExpression(QLatin1String("/status/\\d+")).match(url.path()).hasMatch()) {
 +		return MediaKind::Post;
 +	}
 +	// Web pages that hold a video, fetched with yt-dlp.
@@ -428,8 +434,21 @@ index 0000000..0b4c27e
 +			}
 +			return;
 +		}
++#ifdef Q_OS_WIN
++		// Streaming straight from a web address is unreliable with the Windows backends: fetch the file first.
++		if ((m_kind == MediaKind::Video || m_kind == MediaKind::Audio) && m_file.isEmpty()) {
++			if (!m_loading) {
++				fetchDirect();
++			}
++			return;
++		}
++#endif
 +		if (!m_player) {
 +			createPlayer();
++		}
++		if (!m_player->isAvailable()) {
++			fail(QLatin1String("This build has no working media backend."));
++			return;
 +		}
 +		if (m_player->state() == QMediaPlayer::PlayingState) {
 +			m_player->pause();
@@ -438,7 +457,7 @@ index 0000000..0b4c27e
 +		if (m_player->media().isNull() || m_player->error() != QMediaPlayer::NoError) {
 +			m_screen->message = QLatin1String("Loading...");
 +			m_screen->update();
-+			m_player->setMedia(m_kind == MediaKind::Page ? m_file : m_url);
++			m_player->setMedia(m_file.isEmpty() ? m_url : m_file);
 +		}
 +		m_player->play();
 +	}
@@ -475,6 +494,46 @@ index 0000000..0b4c27e
 +				[this](QMediaPlayer::Error) { fail(m_player->errorString()); });
 +	}
 +
++#ifdef Q_OS_WIN
++	void fetchDirect() {
++		m_loading         = true;
++		m_screen->message = QLatin1String("Downloading...");
++		m_screen->update();
++		m_button->setText(QLatin1String("Loading..."));
++		m_dir.reset(new QTemporaryDir());
++
++		auto *file = new QFile(
++			m_dir->filePath(QLatin1String("media.") + m_url.path().section(QLatin1Char('.'), -1).toLower()), this);
++		if (!file->open(QIODevice::WriteOnly)) {
++			m_loading = false;
++			fail(file->errorString());
++			return;
++		}
++		auto *network = new QNetworkAccessManager(this);
++		QNetworkRequest request(m_url);
++		request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
++		QNetworkReply *reply = network->get(request);
++		connect(reply, &QNetworkReply::readyRead, this, [reply, file]() {
++			file->write(reply->readAll());
++			if (file->size() > 200 * 1024 * 1024) {
++				reply->abort();
++			}
++		});
++		connect(reply, &QNetworkReply::finished, this, [this, reply, file]() {
++			reply->deleteLater();
++			file->write(reply->readAll());
++			const QString name = file->fileName();
++			delete file;
++			if (reply->error() != QNetworkReply::NoError) {
++				m_loading = false;
++				fail(reply->errorString());
++				return;
++			}
++			ready(name);
++		});
++	}
++#endif
++
 +	void fetch() {
 +		m_loading         = true;
 +		m_screen->message = QLatin1String("Fetching video...");
@@ -507,6 +566,14 @@ index 0000000..0b4c27e
 +						ready(file);
 +					}
 +				});
++#ifdef Q_OS_WIN
++		// The installer puts yt-dlp, deno and ffmpeg beside mumble.exe.
++		QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
++		environment.insert(QLatin1String("PATH"),
++						   QDir::toNativeSeparators(QCoreApplication::applicationDirPath()) + QLatin1Char(';')
++							   + environment.value(QLatin1String("PATH")));
++		process->setProcessEnvironment(environment);
++#endif
 +		// No shell is involved, and "--" stops the link being read as an option.
 +		process->start(QLatin1String("yt-dlp"),
 +					   { "--ignore-config", "--no-playlist", "--max-filesize", "200M", "-f",
@@ -598,11 +665,6 @@ index 0000000..0b4c27e
 +class PostCard : public Embed {
 +public:
 +	PostCard(const QUrl &url, QWidget *parent) : Embed(parent) {
-+		const QString host = originalPost(url).host().toLower();
-+		if (host != QLatin1String("x.com") && host != QLatin1String("www.x.com") && host != QLatin1String("twitter.com")
-+			&& host != QLatin1String("www.twitter.com")) {
-+			m_via = QLatin1String("\nX post. Link goes to ") + url.host();
-+		}
 +		m_avatar = new QLabel(this);
 +		m_author = label(QString());
 +		m_text   = label(QLatin1String("Loading post..."));
@@ -627,9 +689,8 @@ index 0000000..0b4c27e
 +		int y = 8;
 +		if (!m_author->text().isEmpty()) {
 +			m_avatar->setGeometry(14, y, 32, 32);
-+			const int height = qMax(34, m_author->heightForWidth(inner - 42));
-+			m_author->setGeometry(54, y, inner - 42, height);
-+			y += height + 6;
++			m_author->setGeometry(54, y, inner - 42, 34);
++			y += 40;
 +		}
 +		const auto placeText = [&y, inner](QLabel *item) {
 +			item->setFixedWidth(inner);
@@ -658,7 +719,6 @@ index 0000000..0b4c27e
 +
 +private:
 +	QLabel *m_avatar, *m_author, *m_text;
-+	QString m_via; // warns when the link itself leads somewhere else
 +	QLabel *m_quote = nullptr;
 +	QList< InlineVideo * > m_media;
 +	std::function< void() > m_reshaped;
@@ -695,7 +755,7 @@ index 0000000..0b4c27e
 +	}
 +
 +	void show(const QJsonObject &post, QNetworkAccessManager *network) {
-+		m_author->setText(byline(post) + m_via);
++		m_author->setText(byline(post));
 +		m_text->setText(post.value(QLatin1String("text")).toString());
 +
 +		const QUrl avatar(post.value(QLatin1String("author")).toObject().value(QLatin1String("avatar_url")).toString());
