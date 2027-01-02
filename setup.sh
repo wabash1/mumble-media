@@ -27,7 +27,11 @@ fi
 cd "$dir"
 git checkout -q . && git clean -qfd -e build   # reset this dedicated copy before patching
 git apply "$patch"
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -Dserver=OFF -Dice=OFF -Doverlay-xcompile=OFF \
+# so that this build can tell when the repository has a newer release
+here="$(dirname "$patch")"
+release="$(git -C "$here" tag -l 'v1.5.939-*' 2>/dev/null | sed 's/.*-//' | sort -n | tail -1)"
+slug="$(git -C "$here" remote get-url origin 2>/dev/null | sed -E 's#^.*github\.com[:/]##; s#\.git$##')"
+cmake -S . -B build -DBUILD_NUMBER=939 -Dmedia-release="${release:-0}" -Dmedia-repo="$slug" -DCMAKE_BUILD_TYPE=Release -Dserver=OFF -Dice=OFF -Doverlay-xcompile=OFF \
   -Dwarnings-as-errors=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build build -j"$(nproc)"
 echo "Done. Start it with: $dir/build/mumble"

@@ -57,10 +57,11 @@ jobs:
         env:
           CL: /utf-8
         run: |
+          $release = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.Split('-')[-1] } else { 0 }
           cmake -S mumble -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_TOOLCHAIN_FILE=$env:MUMBLE_VCPKG\scripts\buildsystems\vcpkg.cmake" `
             "-DVCPKG_TARGET_TRIPLET=$env:TRIPLET" "-DVCPKG_HOST_TRIPLET=$env:TRIPLET" "-DCMAKE_INSTALL_PREFIX=$PWD\stage" `
-            -Dstatic=ON -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF `
+            -Dstatic=ON -DBUILD_NUMBER=939 "-Dmedia-release=$release" "-Dmedia-repo=$env:GITHUB_REPOSITORY" -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF `
             -Dasio=OFF -Dg15=OFF -Dwarnings-as-errors=OFF 2>&1 | Tee-Object configure.log
           if ($LASTEXITCODE) { throw "configure failed" }
           if (-not (Select-String -Path configure.log -Pattern "linking (WMF|DS)ServicePlugin" -Quiet)) {

@@ -30,7 +30,7 @@ index a8088b8..cba0c23 100644
  		EVP_PKEY_free(pkey);
  	}
 diff --git a/src/mumble/CMakeLists.txt b/src/mumble/CMakeLists.txt
-index 18e5882..5eb6fb7 100644
+index 18e5882..4dd6055 100644
 --- a/src/mumble/CMakeLists.txt
 +++ b/src/mumble/CMakeLists.txt
 @@ -79,6 +79,8 @@ find_pkg(Qt5
@@ -51,6 +51,15 @@ index 18e5882..5eb6fb7 100644
  )
  
  if(static)
+@@ -1224,3 +1228,8 @@ if(packaging AND WIN32)
+ 	endif()
+ 
+ endif()
++
++# mumble-media: which release this is, and where to look for newer ones.
++set(media-release "0" CACHE STRING "mumble-media release number")
++set(media-repo "" CACHE STRING "GitHub repository as owner/name")
++target_compile_definitions(mumble_client_object_lib PRIVATE "MEDIA_RELEASE=${media-release}" "MEDIA_REPO=\"${media-repo}\"")
 diff --git a/src/mumble/ChatHistory.h b/src/mumble/ChatHistory.h
 new file mode 100644
 index 0000000..8fe17de
@@ -343,18 +352,19 @@ index 3757510..e251142 100644
  	static QString imageToImg(QImage img, int maxSize = 0);
  	static QString msgColor(const QString &text, LogColorType t);
 diff --git a/src/mumble/MainWindow.cpp b/src/mumble/MainWindow.cpp
-index f03b529..3b417ab 100644
+index f03b529..2e0841f 100644
 --- a/src/mumble/MainWindow.cpp
 +++ b/src/mumble/MainWindow.cpp
-@@ -54,6 +54,7 @@
+@@ -54,6 +54,8 @@
  #include "UserModel.h"
  #include "Utils.h"
  #include "VersionCheck.h"
++#include "UpdateCheck.h"
 +#include "VideoPlayer.h"
  #include "ViewCert.h"
  #include "VoiceRecorderDialog.h"
  #include "Global.h"
-@@ -448,6 +449,7 @@ void MainWindow::setupGui() {
+@@ -448,6 +450,7 @@ void MainWindow::setupGui() {
  
  	qteLog->document()->setMaximumBlockCount(Global::get().s.iMaxLogBlocks);
  	qteLog->document()->setDefaultStyleSheet(qApp->styleSheet());
@@ -362,10 +372,16 @@ index f03b529..3b417ab 100644
  
  	pmModel = new UserModel(qtvUsers);
  	qtvUsers->setModel(pmModel);
-@@ -537,6 +539,11 @@ void MainWindow::setupGui() {
+@@ -537,6 +540,17 @@ void MainWindow::setupGui() {
  	qaTransmitModeSeparator = qtIconToolbar->insertSeparator(qaConfigDialog);
  	qaTransmitMode          = qtIconToolbar->insertWidget(qaTransmitModeSeparator, qcbTransmitMode);
  
++	QTimer::singleShot(5000, this, [this]() {
++		if (Global::get().s.bUpdateCheck) { // Mumble's own "check for updates" setting
++			checkMediaUpdate(this);
++		}
++	});
++
 +	history::addButtons(this, qtIconToolbar, [this]() {
 +		qteLog->clear();
 +		Global::get().l->restoreHistory(true);
@@ -400,6 +416,91 @@ index bcfdc15..2c8e027 100644
  	if (msg.has_welcome_text()) {
  		QString str = u8(msg.welcome_text());
  		if (!str.isEmpty()) {
+diff --git a/src/mumble/UpdateCheck.h b/src/mumble/UpdateCheck.h
+new file mode 100644
+index 0000000..23cf39f
+--- /dev/null
++++ b/src/mumble/UpdateCheck.h
+@@ -0,0 +1,79 @@
++// Tells the user when the mumble-media GitHub repository has a newer release.
++#ifndef MUMBLE_MUMBLE_UPDATECHECK_H_
++#define MUMBLE_MUMBLE_UPDATECHECK_H_
++
++#include <QtCore/QFile>
++#include <QtCore/QJsonArray>
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++#include <QtCore/QSettings>
++#include <QtGui/QDesktopServices>
++#include <QtNetwork/QNetworkAccessManager>
++#include <QtNetwork/QNetworkReply>
++#include <QtWidgets/QMessageBox>
++#include <QtWidgets/QPushButton>
++
++// Set by the release build. Local builds have release 0 and don't check.
++#ifndef MEDIA_RELEASE
++#	define MEDIA_RELEASE 0
++#endif
++#ifndef MEDIA_REPO
++#	define MEDIA_REPO ""
++#endif
++
++inline void checkMediaUpdate(QWidget *window) {
++	const QString repo = QString::fromLatin1(MEDIA_REPO);
++	if (MEDIA_RELEASE <= 0 || repo.isEmpty()) {
++		return;
++	}
++	auto *network = new QNetworkAccessManager(window);
++	QNetworkRequest request(QUrl(QLatin1String("https://api.github.com/repos/") + repo + QLatin1String("/releases/latest")));
++	request.setHeader(QNetworkRequest::UserAgentHeader, QLatin1String("mumble-media"));
++	QNetworkReply *reply = network->get(request);
++	QObject::connect(reply, &QNetworkReply::finished, window, [window, reply, network, repo]() {
++		network->deleteLater();
++		if (reply->error() != QNetworkReply::NoError) {
++			return; // offline or rate limited: try again next start
++		}
++		const QJsonObject release = QJsonDocument::fromJson(reply->readAll()).object();
++		const QString tag         = release.value(QLatin1String("tag_name")).toString();
++		const int latest          = tag.section(QLatin1Char('-'), -1).toInt();
++		QSettings settings(QLatin1String("mumble-media"), QLatin1String("mumble-media"));
++		if (latest <= MEDIA_RELEASE || settings.value(QLatin1String("skip")).toInt() == latest) {
++			return;
++		}
++
++#ifdef Q_OS_WIN
++		const QString suffix = QLatin1String(".exe");
++#else
++		const QString suffix = QFile::exists(QLatin1String("/etc/arch-release")) ? QLatin1String(".pkg.tar.zst")
++																				 : QLatin1String(".deb");
++#endif
++		QString link = release.value(QLatin1String("html_url")).toString();
++		for (const QJsonValue &asset : release.value(QLatin1String("assets")).toArray()) {
++			const QString url = asset.toObject().value(QLatin1String("browser_download_url")).toString();
++			if (url.endsWith(suffix)) {
++				link = url;
++				break;
++			}
++		}
++		if (!link.startsWith(QLatin1String("https://github.com/"))) {
++			return;
++		}
++
++		auto *box = new QMessageBox(QMessageBox::Information, QLatin1String("Mumble Media update"),
++									QString::fromLatin1("%1 is available (you have release %2).").arg(tag).arg(MEDIA_RELEASE),
++									QMessageBox::NoButton, window);
++		box->setAttribute(Qt::WA_DeleteOnClose);
++		QPushButton *download = box->addButton(QLatin1String("Download"), QMessageBox::AcceptRole);
++		QPushButton *skip     = box->addButton(QLatin1String("Skip this version"), QMessageBox::DestructiveRole);
++		box->addButton(QLatin1String("Later"), QMessageBox::RejectRole);
++		QObject::connect(download, &QPushButton::clicked, window, [link]() { QDesktopServices::openUrl(QUrl(link)); });
++		QObject::connect(skip, &QPushButton::clicked, window, [latest]() {
++			QSettings(QLatin1String("mumble-media"), QLatin1String("mumble-media")).setValue(QLatin1String("skip"), latest);
++		});
++		box->show();
++	});
++}
++
++#endif
 diff --git a/src/mumble/VideoPlayer.h b/src/mumble/VideoPlayer.h
 new file mode 100644
 index 0000000..a52f606

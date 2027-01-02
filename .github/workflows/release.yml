@@ -38,9 +38,11 @@ jobs:
           cp mumble-media.patch arch/
           useradd -m builder
           echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          release="${GITHUB_REF_NAME##*-}"
+          sed -i "s/^pkgrel=.*/pkgrel=$release/" arch/PKGBUILD
           chown -R builder arch
           cd arch
-          su builder -c "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) makepkg -s --noconfirm"
+          su builder -c "MEDIA_RELEASE=$release MEDIA_REPO=$GITHUB_REPOSITORY CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) makepkg -s --noconfirm"
       - uses: actions/upload-artifact@v4
         with:
           name: mumble-media-arch

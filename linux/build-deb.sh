@@ -2,12 +2,15 @@
 # Builds the Ubuntu .deb into ./out. Run from the repository root.
 set -euo pipefail
 root="$PWD"
+release=0
+[ "${GITHUB_REF_TYPE:-}" = tag ] && release="${GITHUB_REF_NAME##*-}"
 src="${SRC:-$root/mumble}"
 [ -d "$src" ] || git clone --recursive --branch v1.5.939 https://github.com/mumble-voip/mumble.git "$src"
 git -C "$src" apply --reverse --check "$root/mumble-media.patch" 2>/dev/null || git -C "$src" apply "$root/mumble-media.patch"
 
 cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/mumble-media \
-  -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF -Dwarnings-as-errors=OFF
+  -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF -Dwarnings-as-errors=OFF \
+  -DBUILD_NUMBER=939 -Dmedia-release="$release" -Dmedia-repo="${GITHUB_REPOSITORY:-}"
 cmake --build "$src/build" -j"$(nproc)"
 
 stage="$(mktemp -d)"
@@ -32,7 +35,7 @@ depends="$(cd "$work" && find "$stage/opt" -type f \( -name mumble -o -name '*.s
 
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: mumble-media
-Version: 1.5.939-1
+Version: 1.5.939-$release
 Architecture: amd64
 Maintainer: mumble-media maintainers <noreply@example.com>
 Depends: $depends, libqt5multimedia5-plugins, qt5-image-formats-plugins, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, ffmpeg
@@ -40,4 +43,4 @@ Recommends: yt-dlp, gstreamer1.0-plugins-ugly
 Description: Unofficial Mumble client with inline media
 CONTROL
 mkdir -p "$root/out"
-dpkg-deb --root-owner-group --build "$stage" "$root/out/mumble-media_1.5.939_ubuntu24.04_amd64.deb"
+dpkg-deb --root-owner-group --build "$stage" "$root/out/mumble-media_1.5.939-${release}_ubuntu24.04_amd64.deb"

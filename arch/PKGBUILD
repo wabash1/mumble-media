@@ -23,7 +23,8 @@ prepare() {
 build() {
   cmake -S mumble -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/mumble-media \
     -Dserver=OFF -Dice=OFF -Doverlay=OFF -Doverlay-xcompile=OFF -Dwarnings-as-errors=OFF \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DBUILD_NUMBER=939 -Dmedia-release="${MEDIA_RELEASE:-0}" -Dmedia-repo="${MEDIA_REPO:-}"
   cmake --build build
 }
 
