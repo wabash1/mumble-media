@@ -51,8 +51,299 @@ index 18e5882..5eb6fb7 100644
  )
  
  if(static)
+diff --git a/src/mumble/ChatHistory.h b/src/mumble/ChatHistory.h
+new file mode 100644
+index 0000000..8fe17de
+--- /dev/null
++++ b/src/mumble/ChatHistory.h
+@@ -0,0 +1,200 @@
++// Saves chat messages to disk per server, with a retention limit and toolbar controls.
++#ifndef MUMBLE_MUMBLE_CHATHISTORY_H_
++#define MUMBLE_MUMBLE_CHATHISTORY_H_
++
++#include <QtCore/QCryptographicHash>
++#include <QtCore/QDateTime>
++#include <QtCore/QDir>
++#include <QtCore/QDirIterator>
++#include <QtCore/QFile>
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++#include <QtCore/QSettings>
++#include <QtCore/QStandardPaths>
++#include <QtCore/QUrl>
++#include <QtGui/QImage>
++#include <QtGui/QPainter>
++#include <QtWidgets/QActionGroup>
++#include <QtWidgets/QMenu>
++#include <QtWidgets/QMessageBox>
++#include <QtWidgets/QToolBar>
++#include <QtWidgets/QToolButton>
++#include <functional>
++
++// Decodes an image embedded in a message as a data: address.
++inline QImage dataImage(const QUrl &url) {
++	const QByteArray encoded = url.toEncoded();
++	const int comma          = encoded.indexOf(',');
++	return comma < 0 ? QImage()
++					 : QImage::fromData(QByteArray::fromBase64(QByteArray::fromPercentEncoding(encoded.mid(comma + 1))));
++}
++
++namespace history {
++
++struct Message {
++	QDateTime time;
++	QString html;
++};
++
++inline QString root() {
++	return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QLatin1String("/media-history");
++}
++
++// Days to keep: 0 = don't save, -1 = forever.
++inline int keepDays() {
++	return QSettings(QLatin1String("mumble-media"), QLatin1String("mumble-media")).value(QLatin1String("days"), 1).toInt();
++}
++
++inline void setKeepDays(int days) {
++	QSettings(QLatin1String("mumble-media"), QLatin1String("mumble-media")).setValue(QLatin1String("days"), days);
++}
++
++inline QString &server() {
++	static QString key;
++	return key;
++}
++
++inline void setServer(const QString &host, unsigned short port) {
++	const QByteArray id = (host.toLower() + QLatin1Char(':') + QString::number(port)).toUtf8();
++	server() = QString::fromLatin1(QCryptographicHash::hash(id, QCryptographicHash::Sha1).toHex());
++}
++
++inline void append(const QString &html) {
++	if (keepDays() == 0 || server().isEmpty()) {
++		return;
++	}
++	const QString folder = root() + QLatin1Char('/') + server();
++	QDir().mkpath(folder);
++	const QDateTime now = QDateTime::currentDateTime();
++	QFile file(folder + QLatin1Char('/') + now.date().toString(Qt::ISODate) + QLatin1String(".jsonl"));
++	if (file.open(QIODevice::Append)) {
++		file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
++		QJsonObject line;
++		line.insert(QLatin1String("t"), now.toString(Qt::ISODate));
++		line.insert(QLatin1String("m"), html);
++		file.write(QJsonDocument(line).toJson(QJsonDocument::Compact) + '\n');
++	}
++}
++
++// Deletes everything saved before the cutoff, for all servers.
++inline void prune(const QDateTime &cutoff) {
++	QDirIterator files(root(), { QLatin1String("*.jsonl") }, QDir::Files, QDirIterator::Subdirectories);
++	while (files.hasNext()) {
++		QFile file(files.next());
++		const QDate day = QDate::fromString(files.fileInfo().baseName(), Qt::ISODate);
++		if (day.isValid() && day > cutoff.date()) {
++			continue;
++		}
++		if (!file.open(QIODevice::ReadOnly)) {
++			continue;
++		}
++		QByteArray kept;
++		while (!file.atEnd()) {
++			const QByteArray line = file.readLine();
++			const QString time    = QJsonDocument::fromJson(line).object().value(QLatin1String("t")).toString();
++			if (QDateTime::fromString(time, Qt::ISODate) >= cutoff) {
++				kept += line;
++			}
++		}
++		file.close();
++		if (kept.isEmpty()) {
++			file.remove();
++		} else if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++			file.write(kept);
++		}
++	}
++}
++
++// The newest saved messages for the current server, oldest first.
++inline QList< Message > load(int limit = 500) {
++	QList< Message > messages;
++	const int days = keepDays();
++	if (days == 0 || server().isEmpty()) {
++		return messages;
++	}
++	if (days > 0) {
++		prune(QDateTime::currentDateTime().addDays(-days));
++	}
++	QDir folder(root() + QLatin1Char('/') + server());
++	const QStringList names = folder.entryList({ QLatin1String("*.jsonl") }, QDir::Files, QDir::Name);
++	for (int i = names.size() - 1; i >= 0 && messages.size() < limit; --i) {
++		QFile file(folder.filePath(names[i]));
++		if (!file.open(QIODevice::ReadOnly)) {
++			continue;
++		}
++		QList< Message > day;
++		while (!file.atEnd()) {
++			const QJsonObject line = QJsonDocument::fromJson(file.readLine()).object();
++			if (!line.isEmpty()) {
++				day.append({ QDateTime::fromString(line.value(QLatin1String("t")).toString(), Qt::ISODate),
++							 line.value(QLatin1String("m")).toString() });
++			}
++		}
++		messages = day + messages;
++	}
++	return messages.mid(qMax(0, messages.size() - limit));
++}
++
++inline QIcon icon(bool bin) {
++	QPixmap pixmap(64, 64);
++	pixmap.fill(Qt::transparent);
++	QPainter painter(&pixmap);
++	painter.setRenderHint(QPainter::Antialiasing);
++	painter.setPen(QPen(QColor(110, 130, 160), 6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
++	if (bin) {
++		painter.drawLine(10, 16, 54, 16);
++		painter.drawLine(24, 8, 40, 8);
++		painter.drawPolyline(QPolygon({ QPoint(16, 18), QPoint(20, 56), QPoint(44, 56), QPoint(48, 18) }));
++	} else {
++		painter.drawEllipse(8, 8, 48, 48);
++		painter.drawPolyline(QPolygon({ QPoint(32, 18), QPoint(32, 32), QPoint(43, 39) }));
++	}
++	return QIcon(pixmap);
++}
++
++// Adds the "History" and "Clear history" buttons. reload redraws the chat after a clear.
++inline void addButtons(QWidget *window, QToolBar *toolbar, std::function< void() > reload) {
++	const auto button = [window, toolbar](const QString &text, bool bin) {
++		auto *action = new QAction(icon(bin), text, window);
++		auto *menu   = new QMenu(window);
++		action->setMenu(menu);
++		toolbar->addAction(action);
++		if (auto *widget = qobject_cast< QToolButton * >(toolbar->widgetForAction(action))) {
++			widget->setPopupMode(QToolButton::InstantPopup);
++		}
++		return menu;
++	};
++
++	QMenu *keep = button(QLatin1String("Chat history length"), false);
++	auto *group = new QActionGroup(keep);
++	const QList< QPair< QString, int > > choices = {
++		{ QLatin1String("Don't save history"), 0 }, { QLatin1String("Keep 1 day"), 1 },
++		{ QLatin1String("Keep 3 days"), 3 },        { QLatin1String("Keep 7 days"), 7 },
++		{ QLatin1String("Keep 30 days"), 30 },      { QLatin1String("Keep forever"), -1 }
++	};
++	for (const auto &choice : choices) {
++		QAction *item = keep->addAction(choice.first);
++		item->setCheckable(true);
++		item->setChecked(choice.second == keepDays());
++		group->addAction(item);
++		const int days = choice.second;
++		QObject::connect(item, &QAction::triggered, window, [days]() { setKeepDays(days); });
++	}
++
++	QMenu *clear = button(QLatin1String("Clear chat history"), true);
++	for (const int days : { 0, 1, 2, 3, 7, 30 }) {
++		const QString text = days == 0 ? QString::fromLatin1("Clear everything")
++									   : QString::fromLatin1("Clear all but the last %1 day(s)").arg(days);
++		QObject::connect(clear->addAction(text), &QAction::triggered, window, [window, text, days, reload]() {
++			if (QMessageBox::question(window, text, text + QLatin1String("? This cannot be undone."))
++				== QMessageBox::Yes) {
++				prune(days == 0 ? QDateTime::currentDateTime().addYears(1) : QDateTime::currentDateTime().addDays(-days));
++				reload();
++			}
++		});
++	}
++}
++
++} // namespace history
++
++#endif
+diff --git a/src/mumble/Log.cpp b/src/mumble/Log.cpp
+index 7ba7e0f..b28b4c2 100644
+--- a/src/mumble/Log.cpp
++++ b/src/mumble/Log.cpp
+@@ -5,6 +5,9 @@
+ 
+ #include "Log.h"
+ 
++#include "ChatHistory.h"
++#include <QtWidgets/QScrollBar>
++
+ #include "Accessibility.h"
+ #include "AudioOutput.h"
+ #include "AudioOutputSample.h"
+@@ -637,6 +640,35 @@ QString Log::imageToImg(QImage img, int maxSize) {
+ 	return QString();
+ }
+ 
++void Log::restoreHistory(bool again) {
++	static QStringList shown; // don't repeat history after a reconnect
++	if (history::server().isEmpty() || (!again && shown.contains(history::server()))) {
++		return;
++	}
++	shown << history::server();
++
++	LogTextBrowser *log = Global::get().mw->qteLog;
++	for (const history::Message &message : history::load()) {
++		QTextCursor tc(log->document());
++		tc.movePosition(QTextCursor::End);
++		QTextBlockFormat bf = tc.blockFormat();
++		bf.setLineHeight(0, QTextBlockFormat::FixedHeight);
++		bf.setTopMargin(0);
++		bf.setBottomMargin(0);
++		tc.setBlockFormat(bf);
++		QTextFrameFormat frame;
++		frame.setTopMargin(0);
++		frame.setBottomMargin(Global::get().s.iChatMessageMargins);
++		tc.insertFrame(frame);
++		const QString when = message.time.toString(QLatin1String("MMM d HH:mm"));
++		tc.insertHtml(Log::msgColor(QString::fromLatin1("[%1] ").arg(when.toHtmlEscaped()), Log::Time));
++		validHtml(message.html, &tc);
++		tc.movePosition(QTextCursor::End);
++		tc.setBlockFormat(bf);
++	}
++	log->verticalScrollBar()->setValue(log->verticalScrollBar()->maximum());
++}
++
+ QString Log::validHtml(const QString &html, QTextCursor *tc) {
+ 	LogDocument qtd;
+ 
+@@ -804,6 +836,9 @@ void Log::log(MsgType mt, const QString &console, const QString &terse, bool own
+ 		tc.insertHtml(Log::msgColor(QString::fromLatin1("[%1] ").arg(timeString.toHtmlEscaped()), Log::Time));
+ 
+ 		validHtml(console, &tc);
++		if (mt == TextMessage || mt == PrivateTextMessage) {
++			history::append(console);
++		}
+ 		tc.movePosition(QTextCursor::End);
+ 		Global::get().mw->qteLog->setTextCursor(tc);
+ 
+@@ -955,6 +990,12 @@ QVariant LogDocument::loadResource(int type, const QUrl &url) {
+ 
+ 	// Only accept data URLs, not external resources
+ 	if (url.isValid() && url.scheme() == QLatin1String("data")) {
++		// Stored with addResource, so the decoded picture can be freed while it is scrolled far away.
++		const QImage image = dataImage(url);
++		if (!image.isNull()) {
++			addResource(type, url, image);
++			return image;
++		}
+ 		return QTextDocument::loadResource(type, url);
+ 	}
+ 
+diff --git a/src/mumble/Log.h b/src/mumble/Log.h
+index 3757510..e251142 100644
+--- a/src/mumble/Log.h
++++ b/src/mumble/Log.h
+@@ -142,6 +142,7 @@ public:
+ 	void setIgnore(MsgType t, int ignore = 1 << 30);
+ 	void clearIgnore();
+ 	static QString validHtml(const QString &html, QTextCursor *tc = nullptr);
++	void restoreHistory(bool again = false);
+ 	static QString imageToImg(const QByteArray &format, const QByteArray &image);
+ 	static QString imageToImg(QImage img, int maxSize = 0);
+ 	static QString msgColor(const QString &text, LogColorType t);
 diff --git a/src/mumble/MainWindow.cpp b/src/mumble/MainWindow.cpp
-index f03b529..85ec0cf 100644
+index f03b529..3b417ab 100644
 --- a/src/mumble/MainWindow.cpp
 +++ b/src/mumble/MainWindow.cpp
 @@ -54,6 +54,7 @@
@@ -71,15 +362,55 @@ index f03b529..85ec0cf 100644
  
  	pmModel = new UserModel(qtvUsers);
  	qtvUsers->setModel(pmModel);
+@@ -537,6 +539,11 @@ void MainWindow::setupGui() {
+ 	qaTransmitModeSeparator = qtIconToolbar->insertSeparator(qaConfigDialog);
+ 	qaTransmitMode          = qtIconToolbar->insertWidget(qaTransmitModeSeparator, qcbTransmitMode);
+ 
++	history::addButtons(this, qtIconToolbar, [this]() {
++		qteLog->clear();
++		Global::get().l->restoreHistory(true);
++	});
++
+ 	connect(qcbTransmitMode, SIGNAL(activated(int)), this, SLOT(qcbTransmitMode_activated(int)));
+ 
+ 	updateTransmitModeComboBox(Global::get().s.atTransmit);
+diff --git a/src/mumble/Messages.cpp b/src/mumble/Messages.cpp
+index bcfdc15..2c8e027 100644
+--- a/src/mumble/Messages.cpp
++++ b/src/mumble/Messages.cpp
+@@ -7,6 +7,7 @@
+ /// Further details on what exactly is contained in the "message objects" that are parameters to all functions
+ /// in this file, can be found in the src/Mumble.proto file.
+ 
++#include "ChatHistory.h"
+ #include "ACLEditor.h"
+ #include "About.h"
+ #include "AudioInput.h"
+@@ -132,6 +133,13 @@ void MainWindow::msgServerSync(const MumbleProto::ServerSync &msg) {
+ 
+ 	Global::get().pPermissions = ChanACL::Permissions(static_cast< unsigned int >(msg.permissions()));
+ 	Global::get().l->clearIgnore();
++	{
++		QString host, username, password;
++		unsigned short port = 0;
++		Global::get().sh->getConnectionInfo(host, port, username, password);
++		history::setServer(host, port);
++		Global::get().l->restoreHistory();
++	}
+ 	if (msg.has_welcome_text()) {
+ 		QString str = u8(msg.welcome_text());
+ 		if (!str.isEmpty()) {
 diff --git a/src/mumble/VideoPlayer.h b/src/mumble/VideoPlayer.h
 new file mode 100644
-index 0000000..49c8985
+index 0000000..a52f606
 --- /dev/null
 +++ b/src/mumble/VideoPlayer.h
-@@ -0,0 +1,966 @@
+@@ -0,0 +1,1113 @@
 +// Inline, click-to-load players for direct video, audio, GIF and image links under direct video links in the chat log.
 +#ifndef MUMBLE_MUMBLE_VIDEOPLAYER_H_
 +#define MUMBLE_MUMBLE_VIDEOPLAYER_H_
++
++#include "ChatHistory.h"
 +
 +#include <QtCore/QBuffer>
 +#include <QtCore/QCoreApplication>
@@ -91,6 +422,7 @@ index 0000000..49c8985
 +#include <QtCore/QJsonDocument>
 +#include <QtCore/QJsonObject>
 +#include <QtCore/QProcess>
++#include <QtCore/QSet>
 +#include <QtCore/QRegularExpression>
 +#include <QtCore/QTemporaryDir>
 +#include <QtCore/QTimer>
@@ -209,6 +541,8 @@ index 0000000..49c8985
 +	int cropY = 0, cropH = 0; // rows that hold picture at any point in the video; 0 = unknown
 +
 +	int naturalWidth() const { return m_shape.width(); }
++	QSize pictureShape() const { return m_shape; }
++	void setPictureShape(const QSize &shape) { m_shape = shape; }
 +
 +	double ratio() const {
 +		return m_shape.isEmpty() ? 9.0 / 16.0 : static_cast< double >(m_shape.height()) / m_shape.width();
@@ -298,6 +632,12 @@ index 0000000..49c8985
 +	explicit Embed(QWidget *parent) : QWidget(parent) {}
 +	virtual QSize fit(int maxWidth) = 0;
 +	virtual void onReshape(std::function< void() > callback) = 0;
++	// Used to free a player that is far off screen and bring it back without moving the chat.
++	virtual QSize shape() const { return QSize(); }
++	virtual void restore(const QSize &, bool) {}
++	virtual bool wasLoaded() const { return false; }
++	virtual bool busy() const { return false; }
++	virtual bool pending() const { return false; }
 +};
 +
 +class InlineVideo : public Embed {
@@ -348,6 +688,20 @@ index 0000000..49c8985
 +
 +	void load() { toggle(); }
 +
++	QSize shape() const override { return m_screen->pictureShape(); }
++	void restore(const QSize &shape, bool loaded) override {
++		m_screen->setPictureShape(shape);
++		if (loaded && m_kind == MediaKind::Image && !isGif()) { // GIFs start by themselves
++			m_restoring = true;
++			load();
++		}
++	}
++	bool wasLoaded() const override { return m_kind == MediaKind::Image && (m_movie || m_button->isHidden()); }
++	bool busy() const override { // audio carries on while you scroll away
++		return m_kind == MediaKind::Audio && m_player && m_player->state() == QMediaPlayer::PlayingState;
++	}
++	bool pending() const override { return m_restoring && m_screen->frame.isNull(); }
++
 +	// Shapes the picture to match the media and returns the size of the whole player.
 +	QSize fit(int maxWidth) override {
 +		if (m_kind == MediaKind::Audio) {
@@ -378,6 +732,7 @@ index 0000000..49c8985
 +	QMediaPlayer *m_player = nullptr;
 +	QMovie *m_movie        = nullptr;
 +	bool m_loading         = false;
++	bool m_restoring       = false;
 +	QUrl m_file; // local copy of a page's video
 +	std::unique_ptr< QTemporaryDir > m_dir;
 +
@@ -678,11 +1033,13 @@ index 0000000..49c8985
 +			} else {
 +				show(post, network);
 +			}
++			m_done = true;
 +			reshape();
 +		});
 +	}
 +
 +	void onReshape(std::function< void() > callback) override { m_reshaped = callback; }
++	bool pending() const override { return !m_done; }
 +
 +	QSize fit(int maxWidth) override {
 +		const int width = maxWidth, inner = width - 22;
@@ -722,6 +1079,7 @@ index 0000000..49c8985
 +	QLabel *m_quote = nullptr;
 +	QList< InlineVideo * > m_media;
 +	std::function< void() > m_reshaped;
++	bool m_done = false;
 +
 +	QLabel *label(const QString &text) {
 +		auto *item = new QLabel(this);
@@ -794,7 +1152,7 @@ index 0000000..49c8985
 +	}
 +};
 +
-+// Reserves a blank image in the chat under each video link and lays a player over it.
++// Reserves room in the chat under each link and fills it with a player while it is near the screen.
 +class InlineVideos : public QObject {
 +public:
 +	explicit InlineVideos(QTextBrowser *log) : QObject(log), m_log(log) {
@@ -818,16 +1176,35 @@ index 0000000..49c8985
 +		int end;
 +		QUrl url;
 +	};
++	struct Media {
++		QUrl url;
++		Embed *widget = nullptr;
++		QSize held;  // room reserved in the chat
++		QSize full;  // the last real size, from which held is worked out while unloaded
++		bool filled = false; // was as wide as the chat allowed
++		QSize shape; // picture size, remembered while unloaded
++		bool loaded = false;
++	};
 +
 +	QTextBrowser *m_log;
 +	QTimer m_timer;
-+	QHash< QString, Embed * > m_videos;
-+	int m_next = 0;
++	QHash< QString, Media > m_videos;
++	QHash< QString, QSize > m_wanted; // attached pictures: size before fitting
++	QSet< QString > m_unloaded;       // attached pictures whose pixels are freed
++	int m_next      = 0;
++	bool m_scanning = false;
 +
 +	static QString prefix() { return QLatin1String("mumblevideo:"); }
 +
 +	void scan() {
-+		QTextDocument *doc = m_log->document();
++		QTextDocument *doc  = m_log->document();
++		QScrollBar *bar     = m_log->verticalScrollBar();
++		const bool atBottom = bar->value() >= bar->maximum() - 5;
++		// Remember what is at the top of the screen, to keep it there if things above change size.
++		QTextCursor anchor = m_log->cursorForPosition(QPoint(1, 1));
++		const int anchorY  = m_log->cursorRect(anchor).top();
++		m_scanning         = true;
++
 +		QList< Link > links;
 +		for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
 +			for (auto it = block.begin(); !it.atEnd(); ++it) {
@@ -845,10 +1222,7 @@ index 0000000..49c8985
 +			}
 +		}
 +
-+		QScrollBar *bar     = m_log->verticalScrollBar();
-+		const bool atBottom = bar->value() >= bar->maximum() - 5;
-+		bool inserted       = false;
-+
++		bool changed = false;
 +		// Back to front, so earlier positions stay valid.
 +		for (int i = links.size() - 1; i >= 0; --i) {
 +			const int end = links[i].end;
@@ -856,15 +1230,13 @@ index 0000000..49c8985
 +				QTextCursor probe(doc);
 +				probe.setPosition(end + 2);
 +				if (probe.charFormat().toImageFormat().name().startsWith(prefix())) {
-+					continue; // already has a player
++					continue; // already has room
 +				}
 +			}
 +			const QString name = prefix() + QString::number(m_next++);
-+			Embed *media = mediaKind(links[i].url) == MediaKind::Post
-+								? static_cast< Embed * >(new PostCard(links[i].url, m_log->viewport()))
-+								: new InlineVideo(links[i].url, m_log->viewport());
-+			media->onReshape([this]() { m_timer.start(0); });
-+			const QSize size = media->fit(maxWidth());
++			Media media;
++			media.url  = links[i].url;
++			media.held = estimate(media.url);
 +			QImage blank(1, 1, QImage::Format_ARGB32);
 +			blank.fill(Qt::transparent);
 +			doc->addResource(QTextDocument::ImageResource, QUrl(name), blank);
@@ -872,27 +1244,25 @@ index 0000000..49c8985
 +
 +			QTextImageFormat image;
 +			image.setName(name);
-+			image.setWidth(size.width());
-+			image.setHeight(size.height());
++			image.setWidth(media.held.width());
++			image.setHeight(media.held.height());
 +			QTextCursor cursor(doc);
 +			cursor.setPosition(end);
 +			cursor.insertText(QString(QChar::LineSeparator), QTextCharFormat());
 +			cursor.insertImage(image);
-+			inserted = true;
++			changed = true;
 +		}
 +
-+		inserted = tidyImages() || inserted;
-+		inserted = fitImages() || inserted;
++		changed = tidyImages() || changed;
++		changed = fitImages() || changed;
 +
-+		if (inserted && atBottom) {
++		if (changed && atBottom) {
 +			bar->setValue(bar->maximum());
++		} else if (changed) {
++			bar->setValue(bar->value() + m_log->cursorRect(anchor).top() - anchorY);
 +		}
++		m_scanning = false;
 +		place();
-+	}
-+
-+	int maxWidth() const {
-+		const int margin = static_cast< int >(m_log->document()->documentMargin());
-+		return qBound(120, m_log->viewport()->width() - 2 * margin, 480);
 +	}
 +
 +	// Blank characters, as opposed to text, images and the edges of a message.
@@ -962,12 +1332,46 @@ index 0000000..49c8985
 +		return changed;
 +	}
 +
-+	// Resizes player placeholders, and shrinks attached images that are wider than the chat.
++	int maxWidth() const {
++		const int margin = static_cast< int >(m_log->document()->documentMargin());
++		return qBound(120, m_log->viewport()->width() - 2 * margin, 480);
++	}
++
++	// Room to reserve before a player has ever been created.
++	QSize estimate(const QUrl &url) const {
++		const int width      = maxWidth();
++		const MediaKind kind = mediaKind(url);
++		return QSize(width, kind == MediaKind::Audio ? 32 : kind == MediaKind::Post ? 200 : width * 9 / 16 + 32);
++	}
++
++	QSize sizeOf(Media &media) {
++		const int width = maxWidth();
++		if (media.widget) {
++			const QSize size = media.widget->fit(width);
++			if (!media.widget->pending()) {
++				media.full   = size;
++				media.filled = size.width() >= width;
++				return media.held = size;
++			}
++		}
++		if (!media.full.isValid()) {
++			return media.held = estimate(media.url);
++		}
++		// Same shape as before at the new width. Controls and post text don't scale.
++		const MediaKind kind = mediaKind(media.url);
++		const int wide       = media.filled ? width : qMin(media.full.width(), width);
++		int height           = media.full.height();
++		if (kind != MediaKind::Audio && kind != MediaKind::Post) {
++			height = qMin(532, qRound((height - 32.0) * wide / media.full.width()) + 32);
++		}
++		return media.held = QSize(wide, height);
++	}
++
++	// Sizes player placeholders, and shrinks attached pictures that are wider than the chat.
 +	bool fitImages() {
 +		QTextDocument *doc = m_log->document();
 +		const int margin   = static_cast< int >(doc->documentMargin());
 +		const int room     = qMax(50, m_log->viewport()->width() - 2 * margin);
-+		const int fitted   = QTextFormat::UserProperty + 1;
 +		QList< QPair< int, QTextImageFormat > > changes;
 +
 +		for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
@@ -977,28 +1381,35 @@ index 0000000..49c8985
 +				if (!format.isValid()) {
 +					continue;
 +				}
-+				if (Embed *media = m_videos.value(format.name())) {
-+					const QSize size = media->fit(maxWidth());
-+					if (qRound(format.width()) == size.width() && qRound(format.height()) == size.height()) {
-+						continue;
-+					}
-+					format.setWidth(size.width());
-+					format.setHeight(size.height());
++				QSize size;
++				if (m_videos.contains(format.name())) {
++					size = sizeOf(m_videos[format.name()]);
 +				} else {
-+					const QImage image =
-+						doc->resource(QTextDocument::ImageResource, QUrl(format.name())).value< QImage >();
-+					const bool ours = format.boolProperty(fitted);
-+					if (image.isNull() || (!ours && (format.width() > 0 ? format.width() : image.width()) <= room)) {
-+						continue;
++					if (!m_wanted.contains(format.name())) {
++						const QImage image =
++							doc->resource(QTextDocument::ImageResource, QUrl(format.name())).value< QImage >();
++						if (image.width() < 64) {
++							continue;
++						}
++						QSize wanted = image.size();
++						if (format.width() > 0) {
++							const double height = format.height() > 0
++													  ? format.height()
++													  : format.width() * image.height() / image.width();
++							wanted = QSize(qRound(format.width()), qRound(height));
++						}
++						m_wanted.insert(format.name(), wanted);
 +					}
-+					const int width = qMin(image.width(), room);
-+					if (qRound(format.width()) == width) {
-+						continue;
++					size = m_wanted.value(format.name());
++					if (size.width() > room) {
++						size = size.scaled(room, size.height(), Qt::KeepAspectRatio);
 +					}
-+					format.setWidth(width);
-+					format.clearProperty(QTextFormat::ImageHeight);
-+					format.setProperty(fitted, true);
 +				}
++				if (qRound(format.width()) == size.width() && qRound(format.height()) == size.height()) {
++					continue;
++				}
++				format.setWidth(size.width());
++				format.setHeight(size.height());
 +				for (int i = 0; i < fragment.length(); ++i) {
 +					changes.append({ fragment.position() + i, format });
 +				}
@@ -1014,30 +1425,95 @@ index 0000000..49c8985
 +		return !changes.isEmpty();
 +	}
 +
++	void create(Media &media) {
++		media.widget = mediaKind(media.url) == MediaKind::Post
++						   ? static_cast< Embed * >(new PostCard(media.url, m_log->viewport()))
++						   : new InlineVideo(media.url, m_log->viewport());
++		media.widget->onReshape([this]() { m_timer.start(0); });
++		if (media.shape.isValid() || media.loaded) {
++			media.widget->restore(media.shape, media.loaded);
++		}
++		m_timer.start(0);
++	}
++
++	// Loads what is within a screen of the view, and frees what is more than two screens away.
 +	void place() {
++		if (m_scanning) {
++			return;
++		}
 +		QTextDocument *doc = m_log->document();
-+		QHash< QString, int > positions;
++		const int screen   = qMax(200, m_log->viewport()->height());
++		QSet< QString > present;
++		QSet< QString > wanted, unwanted; // attached pictures: the same one can be posted twice
++
 +		for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
 +			for (auto it = block.begin(); !it.atEnd(); ++it) {
-+				const QString name = it.fragment().charFormat().toImageFormat().name();
-+				if (name.startsWith(prefix())) {
-+					positions.insert(name, it.fragment().position());
++				const QTextImageFormat format = it.fragment().charFormat().toImageFormat();
++				if (!format.isValid() || format.height() <= 0) {
++					continue;
++				}
++				QTextCursor cursor(doc);
++				cursor.setPosition(it.fragment().position());
++				const QRect line   = m_log->cursorRect(cursor);
++				const int bottom   = line.top() + qRound(format.height());
++				const bool near    = bottom > -screen && line.top() < 2 * screen;
++				const bool far     = bottom < -2 * screen || line.top() > 3 * screen;
++				const QString name = format.name();
++
++				if (m_videos.contains(name)) {
++					present.insert(name);
++					Media &media = m_videos[name];
++					if (!media.widget && near) {
++						create(media);
++					} else if (media.widget && far && !media.widget->busy()) {
++						media.shape  = media.widget->shape();
++						media.loaded = media.widget->wasLoaded();
++						media.widget->hide();
++						media.widget->deleteLater();
++						media.widget = nullptr;
++					}
++					if (media.widget) {
++						media.widget->setGeometry(QRect(line.topLeft(), media.held));
++						media.widget->show();
++					}
++				} else if (name.startsWith(QLatin1String("data:"))) {
++					if (near) {
++						wanted.insert(name);
++					} else if (far) {
++						unwanted.insert(name);
++					}
 +				}
 +			}
 +		}
 +
-+		for (auto it = m_videos.begin(); it != m_videos.end();) {
-+			if (!positions.contains(it.key())) { // message was cleared or trimmed
-+				it.value()->deleteLater();
-+				it = m_videos.erase(it);
-+				continue;
++		for (const QString &name : unwanted) {
++			if (!wanted.contains(name) && !m_unloaded.contains(name)) {
++				QImage blank(1, 1, QImage::Format_ARGB32);
++				blank.fill(Qt::transparent);
++				doc->addResource(QTextDocument::ImageResource, QUrl(name), blank);
++				m_unloaded.insert(name);
 +			}
-+			QTextCursor cursor(doc);
-+			cursor.setPosition(positions.value(it.key()));
-+			const QRect line = m_log->cursorRect(cursor);
-+			it.value()->setGeometry(QRect(line.topLeft(), it.value()->fit(maxWidth())));
-+			it.value()->show();
-+			++it;
++		}
++		for (const QString &name : wanted) {
++			if (m_unloaded.remove(name)) {
++				doc->addResource(QTextDocument::ImageResource, QUrl(name), dataImage(QUrl(name)));
++				m_log->viewport()->update();
++			}
++		}
++
++		for (auto it = m_videos.begin(); it != m_videos.end();) {
++			if (!present.contains(it.key())) { // message was cleared or trimmed
++				if (it.value().widget) {
++					it.value().widget->deleteLater();
++				}
++				it = m_videos.erase(it);
++			} else {
++				++it;
++			}
++		}
++		if (doc->isEmpty()) { // chat was cleared
++			m_wanted.clear();
++			m_unloaded.clear();
 +		}
 +	}
 +};
