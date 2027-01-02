@@ -73,10 +73,10 @@ index f03b529..85ec0cf 100644
  	qtvUsers->setModel(pmModel);
 diff --git a/src/mumble/VideoPlayer.h b/src/mumble/VideoPlayer.h
 new file mode 100644
-index 0000000..099de3d
+index 0000000..49c8985
 --- /dev/null
 +++ b/src/mumble/VideoPlayer.h
-@@ -0,0 +1,898 @@
+@@ -0,0 +1,966 @@
 +// Inline, click-to-load players for direct video, audio, GIF and image links under direct video links in the chat log.
 +#ifndef MUMBLE_MUMBLE_VIDEOPLAYER_H_
 +#define MUMBLE_MUMBLE_VIDEOPLAYER_H_
@@ -881,6 +881,7 @@ index 0000000..099de3d
 +			inserted = true;
 +		}
 +
++		inserted = tidyImages() || inserted;
 +		inserted = fitImages() || inserted;
 +
 +		if (inserted && atBottom) {
@@ -892,6 +893,73 @@ index 0000000..099de3d
 +	int maxWidth() const {
 +		const int margin = static_cast< int >(m_log->document()->documentMargin());
 +		return qBound(120, m_log->viewport()->width() - 2 * margin, 480);
++	}
++
++	// Blank characters, as opposed to text, images and the edges of a message.
++	static bool isBlank(QChar c) {
++		return c == QChar::LineSeparator || c == QChar::ParagraphSeparator || c == QLatin1Char(' ') || c == QChar::Nbsp
++			   || c == QLatin1Char('\n');
++	}
++
++	// Replaces the blank run [from, to) with one line break (or nothing), if it isn't that already.
++	static bool setGap(QTextDocument *doc, int from, int to, bool lineBreak) {
++		const bool done = lineBreak ? (to - from == 1 && doc->characterAt(from) == QChar::LineSeparator) : from == to;
++		if (done) {
++			return false;
++		}
++		QTextCursor cursor(doc);
++		cursor.setPosition(from);
++		cursor.setPosition(to, QTextCursor::KeepAnchor);
++		if (lineBreak) {
++			cursor.insertText(QString(QChar::LineSeparator), QTextCharFormat());
++		} else {
++			cursor.removeSelectedText();
++		}
++		return true;
++	}
++
++	// Puts each attached picture on its own line under the sender's name, without padding around it.
++	bool tidyImages() {
++		QTextDocument *doc = m_log->document();
++		QList< int > images;
++		for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
++			for (auto it = block.begin(); !it.atEnd(); ++it) {
++				const QTextImageFormat format = it.fragment().charFormat().toImageFormat();
++				if (!format.isValid() || format.name().startsWith(prefix())) {
++					continue;
++				}
++				const QImage image = doc->resource(QTextDocument::ImageResource, QUrl(format.name())).value< QImage >();
++				if (image.width() < 64) {
++					continue; // leave small inline icons where they are
++				}
++				for (int i = 0; i < it.fragment().length(); ++i) {
++					images.append(it.fragment().position() + i);
++				}
++			}
++		}
++
++		const auto isEdge = [](QChar c) { return c.unicode() == 0xfdd0 || c.unicode() == 0xfdd1 || c.isNull(); };
++		bool changed      = false;
++		for (int i = images.size() - 1; i >= 0; --i) { // back to front, so earlier positions stay valid
++			const int at = images[i];
++			int after    = at + 1;
++			while (after < doc->characterCount() - 1 && isBlank(doc->characterAt(after))) {
++				++after;
++			}
++			const bool last = after >= doc->characterCount() - 1 || isEdge(doc->characterAt(after));
++			changed         = setGap(doc, at + 1, after, !last) || changed;
++
++			int before = at;
++			while (before > 0 && isBlank(doc->characterAt(before - 1))) {
++				--before;
++			}
++			const bool first = before == 0 || isEdge(doc->characterAt(before - 1));
++			changed          = setGap(doc, before, at, !first) || changed;
++		}
++		if (changed) {
++			doc->markContentsDirty(0, doc->characterCount());
++		}
++		return changed;
 +	}
 +
 +	// Resizes player placeholders, and shrinks attached images that are wider than the chat.
